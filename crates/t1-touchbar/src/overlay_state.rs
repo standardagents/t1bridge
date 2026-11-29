@@ -11,6 +11,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::wake::Wake;
+
 pub const OVERLAY_STATE_PATH: &str = "/run/t1bridge/touch-id-state.json";
 
 const MAX_RECORD_BYTES: u64 = 1_024;
@@ -355,12 +357,14 @@ pub struct OverlayWatcher {
 }
 
 impl OverlayWatcher {
+    /// Starts the reader thread, which calls `wake` after each observation it
+    /// publishes.
     #[must_use]
-    pub fn start() -> Self {
-        Self::start_with_reader(OverlayFileReader::new(), WATCH_INTERVAL)
+    pub fn start(wake: Wake) -> Self {
+        Self::start_with_reader(OverlayFileReader::new(), WATCH_INTERVAL, wake)
     }
 
-    fn start_with_reader(reader: OverlayFileReader, interval: Duration) -> Self {
+    fn start_with_reader(reader: OverlayFileReader, interval: Duration, wake: Wake) -> Self {
         let (sender, updates) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
@@ -375,6 +379,7 @@ impl OverlayWatcher {
                     if sender.send(observation).is_err() {
                         break;
                     }
+                    wake.wake();
                     previous = Some(observation);
                 }
                 thread::sleep(interval);
@@ -1007,7 +1012,8 @@ mod tests {
     fn watcher_reports_only_observation_transitions() {
         let path = temporary_path("state.json");
         let reader = OverlayFileReader::at_path(path.clone());
-        let watcher = OverlayWatcher::start_with_reader(reader, Duration::from_millis(5));
+        let (wake, _woken) = crate::wake::pair().expect("create wake pair");
+        let watcher = OverlayWatcher::start_with_reader(reader, Duration::from_millis(5), wake);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(1);
         let first = loop {

@@ -12,3 +12,4 @@ mod stock_icons;
 mod stock_labels;
 pub mod stock_slice;
 pub mod touch_id_overlay;
+pub mod wake;

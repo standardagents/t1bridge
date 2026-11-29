@@ -495,6 +495,41 @@ enum t1_seqpacket_status t1_seqpacket_peer_closed(int client_descriptor,
 	return T1_SEQPACKET_OK;
 }
 
+enum t1_seqpacket_status t1_seqpacket_wait_readable(int client_descriptor,
+	int wake_descriptor, int timeout_ms, int *client_ready,
+	int *wake_ready)
+{
+	struct pollfd descriptors[2];
+	nfds_t count = 1;
+	enum t1_seqpacket_status status;
+	int result;
+
+	if (client_ready == NULL || wake_ready == NULL || timeout_ms < -1 ||
+	    wake_descriptor < -1)
+		return T1_SEQPACKET_INVALID_ARGUMENT;
+	*client_ready = 0;
+	*wake_ready = 0;
+	status = validate_client(client_descriptor);
+	if (status != T1_SEQPACKET_OK)
+		return status;
+	memset(descriptors, 0, sizeof(descriptors));
+	descriptors[0].fd = client_descriptor;
+	descriptors[0].events = POLLIN;
+	if (wake_descriptor >= 0) {
+		descriptors[1].fd = wake_descriptor;
+		descriptors[1].events = POLLIN;
+		count = 2;
+	}
+	result = poll(descriptors, count, timeout_ms);
+	if (result < 0)
+		return transient_status(errno, T1_SEQPACKET_READINESS_FAILED);
+	if ((descriptors[1].revents & POLLNVAL) != 0)
+		return T1_SEQPACKET_READINESS_FAILED;
+	*client_ready = descriptors[0].revents != 0;
+	*wake_ready = descriptors[1].revents != 0;
+	return T1_SEQPACKET_OK;
+}
+
 static void close_descriptors(int *descriptors, size_t descriptor_count)
 {
 	size_t index;

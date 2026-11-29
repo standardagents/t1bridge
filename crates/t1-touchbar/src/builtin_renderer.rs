@@ -26,6 +26,7 @@ use crate::stock_slice::{
     FunctionKey, StepDirection, StockAction, StockBar, StockCapabilities, StockLevels,
 };
 use crate::touch_id_overlay::TouchIdOverlay;
+use crate::wake::{self, Wake, WakeReceiver};
 
 const BUFFER_ID: u32 = 1;
 const FIRST_FRAME_ID: u64 = 1;
@@ -33,6 +34,8 @@ const MAX_PENDING_REQUESTS: usize = 64;
 const SEND_ATTEMPTS: usize = 64;
 const SEND_RETRY_DELAY: Duration = Duration::from_millis(2);
 const RECEIVE_RETRY_DELAY: Duration = Duration::from_millis(5);
+/// Frame pacing while a fade or a progress animation runs.
+const ANIMATION_INTERVAL: Duration = Duration::from_millis(5);
 const INITIAL_RECONNECT_DELAY: Duration = Duration::from_millis(50);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const VOLUME_STEP_PERCENT: u8 = 6;
@@ -71,13 +74,20 @@ impl std::error::Error for BuiltinRendererError {}
 
 /// Runs the built-in renderer and reconnects forever with capped backoff.
 pub fn run_forever(provider_path: Option<&Path>) {
-    let provider = provider_path.and_then(DesktopProvider::start);
+    let (wake, woken) = loop {
+        if let Ok(pair) = wake::pair() {
+            break pair;
+        }
+        eprintln!("t1-touchbar: wake socket is unavailable; retrying");
+        thread::sleep(MAX_RECONNECT_DELAY);
+    };
+    let provider = provider_path.and_then(|path| DesktopProvider::start(path, wake.clone()));
     let mut delay = INITIAL_RECONNECT_DELAY;
     loop {
         if let Err(error) = t1_platform::diagnostics::observe(
             t1_platform::diagnostics::Component::Renderer,
             t1_platform::diagnostics::Stage::RendererConnect,
-            || run_once(provider.as_ref()),
+            || run_once(provider.as_ref(), &wake, &woken),
         ) {
             eprintln!("t1-touchbar: {error}; reconnecting");
         }
@@ -90,7 +100,11 @@ fn next_reconnect_delay(delay: Duration) -> Duration {
     delay.saturating_mul(2).min(MAX_RECONNECT_DELAY)
 }
 
-fn run_once(provider: Option<&DesktopProvider>) -> Result<(), BuiltinRendererError> {
+fn run_once(
+    provider: Option<&DesktopProvider>,
+    wake: &Wake,
+    woken: &WakeReceiver,
+) -> Result<(), BuiltinRendererError> {
     let NegotiatedConnection {
         mut connection,
         request_ids,
@@ -105,7 +119,7 @@ fn run_once(provider: Option<&DesktopProvider>) -> Result<(), BuiltinRendererErr
         stock_capabilities(features, ack.minor),
     )?;
     session.register(&connection)?;
-    let overlay_watcher = OverlayWatcher::start();
+    let overlay_watcher = OverlayWatcher::start(wake.clone());
     let clock = Instant::now();
 
     loop {
@@ -124,9 +138,12 @@ fn run_once(provider: Option<&DesktopProvider>) -> Result<(), BuiltinRendererErr
         }
         if let Some(envelope) = connection.try_receive_service(Some(dimensions))? {
             session.handle_with_provider(envelope, &connection, provider)?;
-        } else {
-            thread::sleep(RECEIVE_RETRY_DELAY);
+            continue;
         }
+        // Sleep until the service sends, a worker thread publishes, or the
+        // session's next timer is due; with nothing timed, until an event.
+        connection.wait(woken, session.next_due(clock.elapsed()))?;
+        woken.drain();
     }
 }
 
@@ -187,6 +204,20 @@ impl HardwareConnection {
                 }
                 Err(_) => return Err(BuiltinRendererError::Transport),
             }
+        }
+    }
+
+    fn wait(
+        &self,
+        woken: &WakeReceiver,
+        timeout: Option<Duration>,
+    ) -> Result<(), BuiltinRendererError> {
+        match self
+            .client()
+            .wait_readable(Some(woken.descriptor()), timeout)
+        {
+            Ok(_) | Err(SeqPacketError::Interrupted) => Ok(()),
+            Err(_) => Err(BuiltinRendererError::Transport),
         }
     }
 
@@ -841,6 +872,22 @@ impl RendererSession {
         self.submit_if_ready(connection)
     }
 
+    /// How long the loop may sleep before [`Self::advance`] has work: the
+    /// next animation frame or hold repeat, `None` while nothing is timed.
+    fn next_due(&self, now: Duration) -> Option<Duration> {
+        if self.overlay_opacity != self.overlay_target_opacity
+            || self.enrollment_progress_visual != self.enrollment_progress_target
+        {
+            return Some(ANIMATION_INTERVAL);
+        }
+        if self.display_off || self.input.wait_for_touch_release {
+            return None;
+        }
+        self.input
+            .next_repeat_at()
+            .map(|due| due.saturating_sub(now))
+    }
+
     fn advance_overlay_fade(&mut self, now: Duration) {
         if self.overlay_opacity == self.overlay_target_opacity {
             return;
@@ -1166,6 +1213,13 @@ impl InputInterpreter {
             actions,
             cancel_touch_id,
         })
+    }
+
+    /// When [`Self::take_repeat`] fires next, if a held control repeats.
+    fn next_repeat_at(&self) -> Option<Duration> {
+        self.repeat
+            .filter(|repeat| self.pressed == Some(repeat.action))
+            .map(|repeat| repeat.next_at)
     }
 
     fn take_repeat(&mut self, now: Duration) -> Option<StockAction> {
@@ -2056,9 +2110,14 @@ mod tests {
         interpreter
             .ingest_at(&input(1, false, vec![held]), None, Duration::ZERO)
             .unwrap();
+        assert_eq!(interpreter.next_repeat_at(), Some(HOLD_REPEAT_DELAY));
         assert_eq!(
             interpreter.take_repeat(HOLD_REPEAT_DELAY),
             Some(StockAction::StepDisplayBrightness(StepDirection::Down))
+        );
+        assert_eq!(
+            interpreter.next_repeat_at(),
+            Some(HOLD_REPEAT_DELAY + HOLD_REPEAT_INTERVAL)
         );
         assert_eq!(
             interpreter.take_repeat(
@@ -2083,6 +2142,7 @@ mod tests {
                 .actions
                 .is_empty()
         );
+        assert_eq!(interpreter.next_repeat_at(), None);
     }
 
     #[test]

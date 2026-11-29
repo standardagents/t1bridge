@@ -4,6 +4,7 @@ use std::ffi::CStr;
 use std::fmt;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crate::ffi;
 
@@ -14,6 +15,14 @@ pub struct PeerCredentials {
     pub process_id: i32,
     pub user_id: u32,
     pub group_id: u32,
+}
+
+/// What [`SeqPacketClient::wait_readable`] found ready; both false after a
+/// timeout.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Readiness {
+    pub client: bool,
+    pub wake: bool,
 }
 
 /// Static failure from the local seqpacket boundary.
@@ -363,6 +372,34 @@ impl<'fd> SeqPacketClient<'fd> {
         let (status, peer_closed) = ffi::peer_closed(self.descriptor.as_raw_fd());
         check(status)?;
         Ok(peer_closed)
+    }
+
+    /// Blocks until a packet or a hangup is waiting, `wake` is readable, or
+    /// `timeout` passes (`None` waits without one). Nothing is consumed: the
+    /// following [`Self::receive`] reports a hangup as an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns a static error if the descriptor is not a connected local
+    /// seqpacket socket, the wait is interrupted, or `poll` fails.
+    pub fn wait_readable(
+        self,
+        wake: Option<BorrowedFd<'_>>,
+        timeout: Option<Duration>,
+    ) -> Result<Readiness, SeqPacketError> {
+        let timeout_ms = timeout.map_or(-1, |timeout| {
+            // Round up, so that a timer due in under a millisecond does not
+            // turn into a busy loop of zero-length waits.
+            let millis = timeout.as_nanos().div_ceil(1_000_000);
+            i32::try_from(millis).unwrap_or(i32::MAX)
+        });
+        let (status, client, wake) = ffi::wait_readable(
+            self.descriptor.as_raw_fd(),
+            wake.map(|descriptor| descriptor.as_raw_fd()),
+            timeout_ms,
+        );
+        check(status)?;
+        Ok(Readiness { client, wake })
     }
 
     /// Receives one complete packet without blocking.
@@ -756,6 +793,51 @@ mod tests {
             .expect("receive explicit zero-fd packet");
         assert_eq!(&packet[..packet_length], b"second");
         assert!(descriptor.is_none());
+    }
+
+    #[test]
+    fn wait_readable_reports_timeout_wake_packet_and_hangup() {
+        let (sender, receiver) = ffi::seqpacket_pair_for_test().expect("create seqpacket pair");
+        let (mut wake_sender, wake_receiver) = UnixStream::pair().expect("create wake pair");
+        let client = SeqPacketClient::new(receiver.as_fd());
+        let wake = Some(wake_receiver.as_fd());
+
+        assert_eq!(
+            client.wait_readable(wake, Some(Duration::from_millis(1))),
+            Ok(Readiness::default())
+        );
+        wake_sender.write_all(b"w").expect("wake");
+        assert_eq!(
+            client.wait_readable(wake, None),
+            Ok(Readiness {
+                client: false,
+                wake: true,
+            })
+        );
+        (&wake_receiver)
+            .read_exact(&mut [0_u8; 1])
+            .expect("drain wake");
+        SeqPacketClient::new(sender.as_fd())
+            .send(b"packet")
+            .expect("send packet");
+        assert_eq!(
+            client.wait_readable(wake, None),
+            Ok(Readiness {
+                client: true,
+                wake: false,
+            })
+        );
+        let mut packet = [0_u8; 16];
+        assert_eq!(client.receive(&mut packet), Ok(6));
+        drop(sender);
+        assert_eq!(
+            client.wait_readable(None, None),
+            Ok(Readiness {
+                client: true,
+                wake: false,
+            })
+        );
+        assert_eq!(client.receive(&mut packet), Err(SeqPacketError::PeerClosed));
     }
 
     #[test]

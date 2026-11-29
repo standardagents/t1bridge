@@ -337,6 +337,14 @@ unsafe extern "C" {
     #[cfg(feature = "seqpacket")]
     fn t1_seqpacket_peer_closed(client_descriptor: c_int, peer_closed: *mut c_int) -> c_int;
     #[cfg(feature = "seqpacket")]
+    fn t1_seqpacket_wait_readable(
+        client_descriptor: c_int,
+        wake_descriptor: c_int,
+        timeout_ms: c_int,
+        client_ready: *mut c_int,
+        wake_ready: *mut c_int,
+    ) -> c_int;
+    #[cfg(feature = "seqpacket")]
     fn t1_seqpacket_receive_with_fds(
         client_descriptor: c_int,
         buffer: *mut c_void,
@@ -1465,6 +1473,28 @@ pub(super) fn peer_closed(client: RawFd) -> (c_int, bool) {
     // borrowed and open. The C boundary writes only zero or one on success.
     let status = unsafe { t1_seqpacket_peer_closed(client, &raw mut peer_closed) };
     (status, peer_closed == 1)
+}
+
+#[cfg(feature = "seqpacket")]
+pub(super) fn wait_readable(
+    client: RawFd,
+    wake: Option<RawFd>,
+    timeout_ms: c_int,
+) -> (c_int, bool, bool) {
+    let mut client_ready = 0;
+    let mut wake_ready = 0;
+    // SAFETY: both flags are writable for one C `int`; the caller keeps the
+    // borrowed client and wake descriptors open for the complete wait.
+    let status = unsafe {
+        t1_seqpacket_wait_readable(
+            client,
+            wake.unwrap_or(-1),
+            timeout_ms,
+            &raw mut client_ready,
+            &raw mut wake_ready,
+        )
+    };
+    (status, client_ready == 1, wake_ready == 1)
 }
 
 #[cfg(feature = "seqpacket")]
