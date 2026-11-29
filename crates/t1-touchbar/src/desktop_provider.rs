@@ -17,6 +17,8 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::wake::Wake;
+
 pub const PROVIDER_ENVIRONMENT: &str = "T1BRIDGE_DESKTOP_PROVIDER";
 
 const STATUS_MAGIC: &str = "T1BRIDGE-DESKTOP";
@@ -156,16 +158,17 @@ struct ActionMailbox {
 }
 
 impl DesktopProvider {
-    /// Starts a worker only for a currently valid provider path.
+    /// Starts a worker only for a currently valid provider path. The worker
+    /// calls `wake` after each status it publishes.
     #[must_use]
-    pub fn start(path: &Path) -> Option<Self> {
+    pub fn start(path: &Path, wake: Wake) -> Option<Self> {
         let path = resolve_provider_path(Some(path.as_os_str()))?;
         let (state_sender, state_receiver) = mpsc::channel();
         let actions = Arc::new(ActionMailbox::default());
         let worker_actions = Arc::clone(&actions);
         thread::Builder::new()
             .name("t1-desktop-provider".into())
-            .spawn(move || provider_worker(&path, &worker_actions, &state_sender))
+            .spawn(move || provider_worker(&path, &worker_actions, &state_sender, &wake))
             .ok()?;
         Some(Self {
             actions,
@@ -225,7 +228,12 @@ impl Drop for DesktopProvider {
     }
 }
 
-fn provider_worker(path: &Path, actions: &ActionMailbox, states: &mpsc::Sender<DesktopState>) {
+fn provider_worker(
+    path: &Path,
+    actions: &ActionMailbox,
+    states: &mpsc::Sender<DesktopState>,
+    wake: &Wake,
+) {
     let mut available = None;
     loop {
         let state = if let Ok(state) = query_status(path) {
@@ -241,6 +249,7 @@ fn provider_worker(path: &Path, actions: &ActionMailbox, states: &mpsc::Sender<D
         if states.send(state).is_err() {
             return;
         }
+        wake.wake();
 
         let refresh_at = Instant::now() + STATUS_INTERVAL;
         loop {

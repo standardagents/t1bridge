@@ -122,6 +122,17 @@ enum t1_seqpacket_status t1_seqpacket_peer_closed(int client_descriptor,
 	int *peer_closed);
 
 /*
+ * Block until a connected client has a packet or a hangup to report, an
+ * optional wake descriptor (-1 for none) is readable, or timeout_ms passes
+ * (-1 waits without a timeout). Nothing is consumed; a hangup or socket error
+ * counts as client_ready so that the following receive reports it. A signal
+ * returns T1_SEQPACKET_INTERRUPTED with neither flag set.
+ */
+enum t1_seqpacket_status t1_seqpacket_wait_readable(int client_descriptor,
+	int wake_descriptor, int timeout_ms, int *client_ready,
+	int *wake_ready);
+
+/*
  * Receive one complete packet without blocking. A packet larger than capacity
  * is rejected as truncated; its prefix must not be interpreted by the caller.
  */

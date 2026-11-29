@@ -11,6 +11,7 @@ use t1_touchbar::desktop_provider::{
     DesktopAction, DesktopCapabilities, DesktopProvider, DesktopState, RendererFallback,
     notify_renderer_fallback,
 };
+use t1_touchbar::wake::{self, WakeReceiver};
 
 const FIXTURE: &str = env!("CARGO_BIN_EXE_t1-desktop-provider-fixture");
 static DIRECTORY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -39,6 +40,13 @@ impl Drop for TestDirectory {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).expect("remove test directory");
     }
+}
+
+/// Starts a provider worker whose wakes go to the returned receiver, which the
+/// test keeps alive for as long as the worker runs.
+fn start(path: &Path) -> Option<(DesktopProvider, WakeReceiver)> {
+    let (wake, woken) = wake::pair().expect("create wake pair");
+    DesktopProvider::start(path, wake).map(|provider| (provider, woken))
 }
 
 fn wait_for_state(provider: &DesktopProvider, expected: DesktopState) {
@@ -78,7 +86,7 @@ fn available_state() -> DesktopState {
 fn provider_status_and_actions_cross_the_fixed_process_contract() {
     let directory = TestDirectory::new();
     let path = directory.provider("valid-provider");
-    let provider = DesktopProvider::start(&path).expect("start provider worker");
+    let (provider, _woken) = start(&path).expect("start provider worker");
     wait_for_state(&provider, available_state());
 
     assert!(provider.dispatch(DesktopAction::SetVolume(73)));
@@ -106,7 +114,7 @@ fn provider_status_and_actions_cross_the_fixed_process_contract() {
 fn display_power_crosses_the_status_record_only_when_advertised() {
     let directory = TestDirectory::new();
     let path = directory.provider("display-off-provider");
-    let provider = DesktopProvider::start(&path).expect("start provider worker");
+    let (provider, _woken) = start(&path).expect("start provider worker");
     wait_for_state(
         &provider,
         DesktopState {
@@ -138,7 +146,7 @@ fn malformed_oversized_failed_and_timed_out_providers_disable_their_state() {
     ] {
         let directory = TestDirectory::new();
         let path = directory.provider(mode);
-        let provider = DesktopProvider::start(&path).expect("start failing provider worker");
+        let (provider, _woken) = start(&path).expect("start failing provider worker");
         wait_for_state(&provider, DesktopState::default());
     }
 }
@@ -147,7 +155,7 @@ fn malformed_oversized_failed_and_timed_out_providers_disable_their_state() {
 fn disappearing_provider_withdraws_only_its_advertised_state() {
     let directory = TestDirectory::new();
     let path = directory.provider("disappearing-provider");
-    let provider = DesktopProvider::start(&path).expect("start provider worker");
+    let (provider, _woken) = start(&path).expect("start provider worker");
     wait_for_state(&provider, available_state());
 
     fs::remove_file(&path).expect("remove exact provider fixture link");

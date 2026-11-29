@@ -1029,6 +1029,63 @@ static void test_disconnect_probe_is_non_consuming_and_fail_closed(void)
 	close_descriptor(descriptors[0]);
 }
 
+static void test_wait_readable_reports_packets_wakes_and_hangups(void)
+{
+	static const uint8_t packet[] = { 0x54, 0x31, 0x57, 0x52 };
+	int descriptors[2] = { -1, -1 };
+	int wake[2] = { -1, -1 };
+	int client_ready = 99;
+	int wake_ready = 99;
+	uint8_t buffer[sizeof(packet)] = { 0 };
+	size_t length = 0;
+
+	create_pair(descriptors);
+	EXPECT_TRUE(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
+			       0, wake) == 0);
+	EXPECT_STATUS(T1_SEQPACKET_OK,
+		      t1_seqpacket_wait_readable(descriptors[0], wake[0], 0,
+						 &client_ready, &wake_ready));
+	EXPECT_TRUE(client_ready == 0 && wake_ready == 0);
+	EXPECT_STATUS(T1_SEQPACKET_OK,
+		      t1_seqpacket_wait_readable(descriptors[0], -1, 10,
+						 &client_ready, &wake_ready));
+	EXPECT_TRUE(client_ready == 0 && wake_ready == 0);
+	EXPECT_TRUE(write(wake[1], "w", 1) == 1);
+	EXPECT_STATUS(T1_SEQPACKET_OK,
+		      t1_seqpacket_wait_readable(descriptors[0], wake[0], -1,
+						 &client_ready, &wake_ready));
+	EXPECT_TRUE(client_ready == 0 && wake_ready == 1);
+	EXPECT_TRUE(read(wake[0], buffer, 1) == 1);
+	EXPECT_TRUE(send(descriptors[1], packet, sizeof(packet), MSG_NOSIGNAL) ==
+		    (ssize_t)sizeof(packet));
+	EXPECT_STATUS(T1_SEQPACKET_OK,
+		      t1_seqpacket_wait_readable(descriptors[0], wake[0], -1,
+						 &client_ready, &wake_ready));
+	EXPECT_TRUE(client_ready == 1 && wake_ready == 0);
+	EXPECT_STATUS(T1_SEQPACKET_OK,
+		      t1_seqpacket_receive(descriptors[0], buffer, sizeof(buffer),
+				       &length));
+	EXPECT_TRUE(length == sizeof(packet));
+	close_descriptor(descriptors[1]);
+	descriptors[1] = -1;
+	EXPECT_STATUS(T1_SEQPACKET_OK,
+		      t1_seqpacket_wait_readable(descriptors[0], -1, -1,
+						 &client_ready, &wake_ready));
+	EXPECT_TRUE(client_ready == 1 && wake_ready == 0);
+	EXPECT_STATUS(T1_SEQPACKET_PEER_CLOSED,
+		      t1_seqpacket_receive(descriptors[0], buffer, sizeof(buffer),
+				       &length));
+	EXPECT_STATUS(T1_SEQPACKET_INVALID_ARGUMENT,
+		      t1_seqpacket_wait_readable(descriptors[0], -1, -2,
+						 &client_ready, &wake_ready));
+	EXPECT_STATUS(T1_SEQPACKET_INVALID_ARGUMENT,
+		      t1_seqpacket_wait_readable(descriptors[0], -1, 0, NULL,
+						 &wake_ready));
+	close_descriptor(wake[0]);
+	close_descriptor(wake[1]);
+	close_descriptor(descriptors[0]);
+}
+
 static void test_packet_boundaries_and_truncation(void)
 {
 	static const uint8_t first[] = { 0x54, 0x31, 0x01, 0x0a };
@@ -1596,6 +1653,7 @@ int main(void)
 	test_peer_group_admission_bounds_and_validates_kernel_results();
 	test_disconnect_probe_is_non_consuming_and_fail_closed();
 	test_packet_boundaries_and_truncation();
+	test_wait_readable_reports_packets_wakes_and_hangups();
 	test_ancillary_rights_are_rejected_without_fd_leak();
 	test_fd_packets_preserve_boundaries_and_cloexec();
 	test_at_most_one_fd_reports_zero_or_one();
