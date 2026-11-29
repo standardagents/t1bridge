@@ -32,8 +32,14 @@ use crate::wire::{
 };
 
 const SOCKET_PATH: &std::ffi::CStr = c"/run/t1bridge/touchbar.sock";
+/// Wait between listener probes while no renderer is connected.
 const INPUT_WAIT_MS: u32 = 10;
-const SESSION_REVALIDATE_INTERVAL: Duration = Duration::from_millis(50);
+/// Longest wait while a renderer is connected: the loop wakes for the
+/// digitizer, Fn, or the renderer, and at least this often for the session
+/// check. An event shortly before a due check can delay that check by up to
+/// one more wait.
+const CONNECTED_WAIT_MS: u32 = 50;
+const SESSION_REVALIDATE_INTERVAL: Duration = Duration::from_millis(CONNECTED_WAIT_MS as u64);
 const BRIGHTNESS_ACTION_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_INPUT_DRAIN: usize = 32;
 const BASE_SERVICE_FEATURES: FeatureBits = FeatureBits::from_bits(
@@ -420,9 +426,12 @@ fn wait_for_service_events(
             client_interest(active.control.is_some(), active.input.is_some()),
         )
     });
-    match wait_events(digitizer, function, client, INPUT_WAIT_MS)
-        .map_err(|_| ServiceError::Input)?
-    {
+    let timeout_ms = if client.is_some() {
+        CONNECTED_WAIT_MS
+    } else {
+        INPUT_WAIT_MS
+    };
+    match wait_events(digitizer, function, client, timeout_ms).map_err(|_| ServiceError::Input)? {
         EventWait::Ready(events) => Ok(events.inputs),
         EventWait::Idle => Ok(ReadyInputs::default()),
     }
