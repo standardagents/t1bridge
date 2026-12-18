@@ -153,7 +153,16 @@ static struct usb_device_driver t1_cfgsel_driver = {
 
 static int __init t1_cfgsel_init(void)
 {
+	/*
+	 * Linux 7.4 made this a macro that passes THIS_MODULE itself, and some
+	 * distribution kernels carry that earlier. Test for the macro, not the
+	 * version.
+	 */
+#ifdef usb_register_device_driver
+	int result = usb_register_device_driver(&t1_cfgsel_driver);
+#else
 	int result = usb_register_device_driver(&t1_cfgsel_driver, THIS_MODULE);
+#endif
 
 	if (result)
 		return result;
