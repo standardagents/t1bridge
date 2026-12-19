@@ -12,10 +12,18 @@ const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const RELAY_UNIT: &str = "t1bridge-keybag.service";
 const WAIT_SLICE: Duration = Duration::from_millis(10);
 const MAX_STATE_OUTPUT: u64 = 64;
+/// How long a queued, non-blocking start may still report `inactive` before
+/// systemd dispatches its job.
+const START_DISPATCH_GRACE: Duration = Duration::from_secs(2);
 
 const IS_ACTIVE_ARGS: &[&str] = &["is-active", RELAY_UNIT];
-const START_ARGS: &[&str] = &["start", RELAY_UNIT];
+const START_ARGS: &[&str] = &["start", "--no-block", RELAY_UNIT];
 const STOP_ARGS: &[&str] = &["stop", RELAY_UNIT];
+const SUB_STATE_ARGS: &[&str] = &["show", "--property=SubState", "--value", RELAY_UNIT];
+/// Service sub-states in which `activating` is a failure-restart backoff
+/// (possibly a minute long) rather than a start progressing towards readiness.
+/// A failing relay is reported at once instead of being waited for.
+const BACKOFF_SUB_STATES: &[&[u8]] = &[b"auto-restart\n", b"auto-restart-queued\n"];
 
 /// Static, redacted keybag-relay control failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,6 +93,7 @@ impl KeybagRelayControl for SystemctlKeybagRelay {
 struct RelayControl<Runner> {
     runner: Runner,
     timeout: Duration,
+    start_grace: Duration,
 }
 
 impl<Runner: CommandRunner> RelayControl<Runner> {
@@ -92,25 +101,62 @@ impl<Runner: CommandRunner> RelayControl<Runner> {
         if timeout.is_zero() {
             return Err(KeybagRelayError::InvalidTimeout);
         }
-        Ok(Self { runner, timeout })
+        Ok(Self {
+            runner,
+            timeout,
+            start_grace: START_DISPATCH_GRACE,
+        })
     }
 
+    /// Reports whether the relay is active, waiting through an in-progress
+    /// (`activating`) start so a non-blocking restart is observed as healthy
+    /// once it completes.
     fn is_active(&mut self) -> Result<bool, KeybagRelayError> {
         let deadline = self.deadline()?;
-        self.query(deadline)
-            .map(|state| state == ServiceState::Active)
+        loop {
+            match self.query(deadline)? {
+                ServiceState::Activating => Self::wait_slice(deadline)?,
+                state => return Ok(state == ServiceState::Active),
+            }
+        }
     }
 
     fn transition(&mut self, action: ServiceAction) -> Result<(), KeybagRelayError> {
         let deadline = self.deadline()?;
         let action_result = self.runner.run(action.invocation(), deadline)?;
-        let state = self.query(deadline)?;
+        let mut state = self.query(deadline)?;
         if !action_result.exit.success() {
             return Err(KeybagRelayError::UnexpectedExit);
+        }
+        if action == ServiceAction::Start {
+            // The start job is queued without blocking on relay readiness;
+            // the next health check waits for `activating` to finish.
+            let grace = Instant::now()
+                .checked_add(self.start_grace)
+                .map_or(deadline, |grace| grace.min(deadline));
+            while state == ServiceState::Inactive && Instant::now() < grace {
+                Self::wait_slice(grace)?;
+                state = self.query(deadline)?;
+            }
+            return match state {
+                ServiceState::Active | ServiceState::Activating => Ok(()),
+                ServiceState::Inactive | ServiceState::Failed => {
+                    Err(KeybagRelayError::VerificationFailed)
+                }
+            };
         }
         if state != action.expected_state() {
             return Err(KeybagRelayError::VerificationFailed);
         }
+        Ok(())
+    }
+
+    fn wait_slice(deadline: Instant) -> Result<(), KeybagRelayError> {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(KeybagRelayError::ControlTimedOut);
+        }
+        thread::sleep(deadline.saturating_duration_since(now).min(WAIT_SLICE));
         Ok(())
     }
 
@@ -120,9 +166,25 @@ impl<Runner: CommandRunner> RelayControl<Runner> {
             .run(ServiceAction::Query.invocation(), deadline)?;
         match (result.exit, result.stdout.as_slice()) {
             (CommandExit::Code(0), b"active\n") => Ok(ServiceState::Active),
+            (CommandExit::Code(3), b"activating\n") => self.starting_sub_state(deadline),
             (CommandExit::Code(3), b"inactive\n") => Ok(ServiceState::Inactive),
             (CommandExit::Code(3), b"failed\n") => Ok(ServiceState::Failed),
             _ => Err(KeybagRelayError::UnknownState),
+        }
+    }
+
+    fn starting_sub_state(&mut self, deadline: Instant) -> Result<ServiceState, KeybagRelayError> {
+        let result = self
+            .runner
+            .run(ServiceAction::SubState.invocation(), deadline)?;
+        // The unit may finish starting between the two queries, so any other
+        // sub-state (for example `running`) is re-read through `is-active`.
+        if result.exit == CommandExit::Code(0)
+            && !BACKOFF_SUB_STATES.contains(&result.stdout.as_slice())
+        {
+            Ok(ServiceState::Activating)
+        } else {
+            Err(KeybagRelayError::UnknownState)
         }
     }
 
@@ -152,6 +214,7 @@ impl<Runner: CommandRunner> KeybagRelayControl for RelayControl<Runner> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ServiceState {
     Active,
+    Activating,
     Inactive,
     Failed,
 }
@@ -159,6 +222,7 @@ enum ServiceState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ServiceAction {
     Query,
+    SubState,
     Start,
     Stop,
 }
@@ -167,6 +231,7 @@ impl ServiceAction {
     const fn invocation(self) -> CommandInvocation {
         let args = match self {
             Self::Query => IS_ACTIVE_ARGS,
+            Self::SubState => SUB_STATE_ARGS,
             Self::Start => START_ARGS,
             Self::Stop => STOP_ARGS,
         };
@@ -177,7 +242,7 @@ impl ServiceAction {
             clear_environment: true,
             stdin: StdioPolicy::Null,
             stdout: match self {
-                Self::Query => StdioPolicy::Capture,
+                Self::Query | Self::SubState => StdioPolicy::Capture,
                 Self::Start | Self::Stop => StdioPolicy::Null,
             },
             stderr: StdioPolicy::Null,
@@ -187,7 +252,7 @@ impl ServiceAction {
     const fn expected_state(self) -> ServiceState {
         match self {
             Self::Start => ServiceState::Active,
-            Self::Stop | Self::Query => ServiceState::Inactive,
+            Self::Stop | Self::Query | Self::SubState => ServiceState::Inactive,
         }
     }
 }
@@ -387,7 +452,10 @@ mod tests {
     fn control(
         outcomes: impl IntoIterator<Item = Result<CommandResult, KeybagRelayError>>,
     ) -> RelayControl<FakeRunner> {
-        RelayControl::new(FakeRunner::new(outcomes), Duration::from_secs(5)).unwrap()
+        let mut control =
+            RelayControl::new(FakeRunner::new(outcomes), Duration::from_secs(5)).unwrap();
+        control.start_grace = Duration::from_millis(30);
+        control
     }
 
     fn result(exit: CommandExit, stdout: &[u8]) -> CommandResult {
@@ -488,7 +556,6 @@ mod tests {
             result(CommandExit::Code(3), b"failed"),
             result(CommandExit::Code(3), b"failed\nactive\n"),
             result(CommandExit::Code(3), b"active\n"),
-            result(CommandExit::Code(3), b"activating\n"),
             result(CommandExit::Code(3), b"deactivating\n"),
             result(CommandExit::Code(4), b"unknown\n"),
             result(CommandExit::Code(0), b"inactive\n"),
@@ -501,6 +568,95 @@ mod tests {
         assert_eq!(
             unavailable.is_active(),
             Err(KeybagRelayError::ControlUnavailable)
+        );
+    }
+
+    fn activating() -> CommandResult {
+        result(CommandExit::Code(3), b"activating\n")
+    }
+
+    fn sub_state(state: &[u8]) -> CommandResult {
+        result(CommandExit::Code(0), state)
+    }
+
+    #[test]
+    fn health_waits_through_an_in_progress_start() {
+        let mut ready = control([
+            Ok(activating()),
+            Ok(sub_state(b"start\n")),
+            Ok(activating()),
+            Ok(sub_state(b"condition\n")),
+            Ok(active()),
+        ]);
+        assert_eq!(ready.is_active(), Ok(true));
+        assert_eq!(
+            ready
+                .runner
+                .calls
+                .iter()
+                .map(|call| call.invocation.args)
+                .collect::<Vec<_>>(),
+            [
+                IS_ACTIVE_ARGS,
+                SUB_STATE_ARGS,
+                IS_ACTIVE_ARGS,
+                SUB_STATE_ARGS,
+                IS_ACTIVE_ARGS
+            ]
+        );
+
+        let mut failed = control([
+            Ok(activating()),
+            Ok(sub_state(b"start-pre\n")),
+            Ok(result(CommandExit::Code(3), b"failed\n")),
+        ]);
+        assert_eq!(failed.is_active(), Ok(false));
+    }
+
+    #[test]
+    fn start_completing_between_queries_is_reread() {
+        let mut relay = control([Ok(activating()), Ok(sub_state(b"running\n")), Ok(active())]);
+        assert_eq!(relay.is_active(), Ok(true));
+        assert_eq!(relay.runner.calls.len(), 3);
+    }
+
+    #[test]
+    fn failure_backoff_is_reported_without_waiting() {
+        for state in [b"auto-restart\n".as_slice(), b"auto-restart-queued\n"] {
+            let mut relay = control([Ok(activating()), Ok(sub_state(state))]);
+            assert_eq!(relay.is_active(), Err(KeybagRelayError::UnknownState));
+            assert_eq!(relay.runner.calls.len(), 2);
+        }
+        let mut relay = control([
+            Ok(activating()),
+            Ok(result(CommandExit::Code(1), b"start\n")),
+        ]);
+        assert_eq!(relay.is_active(), Err(KeybagRelayError::UnknownState));
+    }
+
+    #[test]
+    fn start_is_queued_without_waiting_for_relay_readiness() {
+        assert_eq!(START_ARGS, ["start", "--no-block", RELAY_UNIT]);
+        let mut queued = control([Ok(action_ok()), Ok(activating()), Ok(sub_state(b"start\n"))]);
+        queued.transition(ServiceAction::Start).unwrap();
+
+        let mut dispatched_late = control([
+            Ok(action_ok()),
+            Ok(inactive()),
+            Ok(activating()),
+            Ok(sub_state(b"condition\n")),
+        ]);
+        dispatched_late.transition(ServiceAction::Start).unwrap();
+        assert_eq!(dispatched_late.runner.calls.len(), 4);
+
+        let mut backoff = control([
+            Ok(action_ok()),
+            Ok(activating()),
+            Ok(sub_state(b"auto-restart\n")),
+        ]);
+        assert_eq!(
+            backoff.transition(ServiceAction::Start),
+            Err(KeybagRelayError::UnknownState)
         );
     }
 
@@ -528,7 +684,10 @@ mod tests {
 
     #[test]
     fn post_action_state_mismatch_is_a_typed_failure() {
-        let mut start = control([Ok(action_ok()), Ok(inactive())]);
+        let mut start = control(
+            std::iter::once(Ok(action_ok()))
+                .chain(std::iter::repeat_with(|| Ok(inactive())).take(64)),
+        );
         assert_eq!(
             start.transition(ServiceAction::Start),
             Err(KeybagRelayError::VerificationFailed)
@@ -605,7 +764,7 @@ mod tests {
             assert_eq!(relay.runner.calls.len(), 3);
         }
 
-        for state in [b"activating\n".as_slice(), b"deactivating\n", b"unknown\n"] {
+        for state in [b"deactivating\n".as_slice(), b"unknown\n"] {
             let mut relay = control([Ok(result(CommandExit::Code(3), state))]);
             assert_eq!(
                 prepare_enrollment_relay(&mut relay, || panic!("must not bootstrap unknown state")),
