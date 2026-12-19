@@ -68,6 +68,17 @@ sudo t1bridge status
 Hardware access requires the active local graphical user as well as group
 membership; an SSH session alone is not a substitute.
 
+An installation enabled before the renderer moved to
+`graphical-session.target` keeps its old `default.target` link, which starts
+the renderer before the graphical session. Move the link once:
+
+```sh
+systemctl --user reenable t1-touchbar.service
+```
+
+If the renderer was enabled for all users with a preset, use
+`sudo systemctl --global reenable t1-touchbar.service` instead.
+
 Read the individual status rows; a successful status command does not mean
 every component is ready. The private network and xART units are device-driven.
 The keybag relay starts when protected state exists; do not enable it as an
@@ -304,8 +315,9 @@ hook is required. The package's README owns migration from the older manual
 hook and removal instructions. Remove an old hook only after verifying that
 it points to this package's helper, to avoid a second restart at login.
 
-The core renderer starts with the user manager and can precede the graphical
-session. The optional integration skips a start with an absent or empty
+The core renderer is wanted by `graphical-session.target`, so it starts with
+each graphical login, including a login after a logout that kept the user
+manager running. The optional integration skips a start with an absent or empty
 display environment, then invokes the packaged helper through XDG autostart
 after graphical-session readiness. It imports the required desktop variables
 and starts or restarts only an enabled renderer. Disabled/masked units and

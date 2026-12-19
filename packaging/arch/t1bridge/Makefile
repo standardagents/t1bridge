@@ -86,7 +86,7 @@ verify:
 	! systemctl --root="$${verify_root}" is-enabled --quiet t1-xart-storage@.service; \
 	! systemctl --root="$${verify_root}" is-enabled --quiet t1bridge-import.service; \
 	systemctl --root="$${verify_root}" --global preset t1-touchbar.service; \
-	test -L "$${verify_root}/etc/systemd/user/default.target.wants/t1-touchbar.service"; \
+	test -L "$${verify_root}/etc/systemd/user/graphical-session.target.wants/t1-touchbar.service"; \
 	systemd-sysusers --root="$${verify_root}" \
 		"$(abspath $(SYSTEMD_DIR)/t1bridge.sysusers)"; \
 	systemd-tmpfiles --root="$${verify_root}" --dry-run --create \
