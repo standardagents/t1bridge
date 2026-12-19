@@ -85,7 +85,8 @@ capture lease. Authorization UI belongs to the caller's fprintd/Polkit policy;
 an already privileged caller may need no further prompt.
 
 Capture progress is not success. T1Bridge reports completion only after paired
-storage, identity verification, and relay recovery succeed. Errors, timeout,
+storage, identity verification, and relay recovery (dispatch of the relay
+restart) succeed. Errors, timeout,
 device loss, or cancellation trigger cleanup instead. A failure after device
 mutation can leave protected recovery state; it does not mean nothing changed.
 Do not delete state files to retry.

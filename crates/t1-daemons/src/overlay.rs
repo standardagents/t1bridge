@@ -13,8 +13,10 @@ use crate::auth_protocol::OperationToken;
 
 pub const DEFAULT_STATE_PATH: &str = "/run/t1bridge/touch-id-state.json";
 pub const CANCEL_TIMEOUT: Duration = Duration::from_millis(500);
-pub const RETRY_FEEDBACK: Duration = Duration::from_millis(550);
-pub const SUCCESS_FEEDBACK: Duration = Duration::from_millis(450);
+// Feedback holds block the authentication reply, so keep them short, but at
+// least two of the renderer's 100 ms state polls so the result is still seen.
+pub const RETRY_FEEDBACK: Duration = Duration::from_millis(250);
+pub const SUCCESS_FEEDBACK: Duration = Duration::from_millis(250);
 
 const O_NOFOLLOW: i32 = 0o4_00000;
 const STATE_FILE_MODE: u32 = 0o644;

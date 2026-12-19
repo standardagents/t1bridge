@@ -65,7 +65,8 @@ struct CancellationMonitorError;
 /// HELLO/version/FDR preparation, existing-keybag ACM authorization, policy and
 /// paired restore, match-scoped overlay, Start/callback/terminal Cancel,
 /// feedback/overlay teardown, ACM/SEP release, `BridgeXPC` close, lock release,
-/// then mandatory relay restart. Overlay state remains best-effort presentation
+/// then mandatory relay restart (queued and verified as dispatched; readiness is
+/// awaited by the next operation's health check). Overlay state remains best-effort presentation
 /// and cannot change the returned completion.
 #[must_use]
 pub fn run_live_authentication(active: &ActiveAuthentication) -> AuthenticationCompletion {

@@ -156,6 +156,13 @@ exclusive SEP access and use this sequence:
 6. release the lock and restart the relay on success, failure, cancellation,
    timeout, or process teardown.
 
+The restart is queued without waiting for relay readiness (about one second
+of keystore setup), so the biometric result is not delayed by it. The restart
+must still be accepted by systemd and reach a starting state, or the
+operation fails. The next operation's health check waits while the relay is
+genuinely starting, and fails immediately when it is in a failure-restart
+backoff.
+
 An operation that cannot obtain exclusive access fails without changing PAM's
 password path. The lock coordinates ownership; it is not an authentication
 signal.
