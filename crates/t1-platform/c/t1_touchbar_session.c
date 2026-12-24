@@ -119,9 +119,10 @@ static int ops_valid(const struct t1_touchbar_session_ops *ops)
 	    ops->monitor_get_timeout != NULL && ops->set_brightness != NULL;
 }
 
-static int graphical_type(const char *type)
+static int admitted_type(const char *type)
 {
-	return strcmp(type, "wayland") == 0 || strcmp(type, "x11") == 0;
+	return strcmp(type, "wayland") == 0 || strcmp(type, "x11") == 0 ||
+	    strcmp(type, "tty") == 0;
 }
 
 static void snapshot_clear(struct t1_session_snapshot *snapshot)
@@ -163,7 +164,7 @@ static enum t1_touchbar_session_status snapshot_load(
 	if (active < 0 || remote < 0)
 		goto out;
 	if (session_uid != expected_uid || active == 0 || remote != 0 ||
-	    strcmp(seat, T1_PRIMARY_SEAT) != 0 || !graphical_type(type)) {
+	    strcmp(seat, T1_PRIMARY_SEAT) != 0 || !admitted_type(type)) {
 		result = T1_TOUCHBAR_SESSION_PEER_DENIED;
 		goto out;
 	}

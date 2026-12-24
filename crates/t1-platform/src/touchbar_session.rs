@@ -1,4 +1,4 @@
-//! Active graphical-session admission and revocation for the Touch Bar service.
+//! Active local-session admission and revocation for the Touch Bar service.
 
 use std::ffi::{CStr, CString};
 use std::fmt;

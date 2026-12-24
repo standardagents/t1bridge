@@ -227,7 +227,7 @@ static struct t1_touchbar_session_watch *create_watch(void)
 	return watch;
 }
 
-static void test_admits_graphical_local_peer(void)
+static void test_admits_supported_local_peer(void)
 {
 	struct t1_touchbar_session_watch *watch;
 	int descriptor = -1;
@@ -263,6 +263,11 @@ static void test_admits_graphical_local_peer(void)
 	login_state.seat_calls = 0;
 	check(t1_touchbar_session_watch_admit(watch, synthetic_peer_uid()) ==
 	    T1_TOUCHBAR_SESSION_OK, "admit the matching X11 peer");
+	t1_touchbar_session_watch_release(watch);
+	login_state.type = "tty";
+	login_state.seat_calls = 0;
+	check(t1_touchbar_session_watch_admit(watch, synthetic_peer_uid()) ==
+	    T1_TOUCHBAR_SESSION_OK, "admit the matching text console peer");
 	t1_touchbar_session_watch_destroy(watch);
 	check(login_state.unref_calls == 1, "unref the monitor during cleanup");
 }
@@ -307,14 +312,18 @@ static void test_denies_wrong_session_properties(void)
 	login_state.remote = 1;
 	expect_denied("deny a remote session");
 	reset_login_state();
+	login_state.remote = 1;
+	login_state.type = "tty";
+	expect_denied("deny a remote text session");
+	reset_login_state();
 	login_state.seat = "synthetic-secondary-seat";
 	expect_denied("deny a session outside canonical seat0");
 	reset_login_state();
-	login_state.type = "tty";
-	expect_denied("deny a non-graphical session");
+	login_state.type = "unspecified";
+	expect_denied("deny a session without a display type");
 	reset_login_state();
 	login_state.type = "mir";
-	expect_denied("deny a graphical type outside the v1 allowlist");
+	expect_denied("deny a type outside the v1 allowlist");
 }
 
 static void test_denies_inconsistent_admission(void)
@@ -346,7 +355,7 @@ static void test_lookup_failures_are_closed(void)
 	if (watch != NULL) {
 		check(t1_touchbar_session_watch_admit(watch,
 		    synthetic_peer_uid()) == T1_TOUCHBAR_SESSION_UNAVAILABLE,
-		    "fail closed when graphical type lookup fails");
+		    "fail closed when session type lookup fails");
 		t1_touchbar_session_watch_destroy(watch);
 	}
 	reset_login_state();
@@ -580,7 +589,7 @@ static void test_arguments_and_diagnostics(void)
 
 int main(void)
 {
-	test_admits_graphical_local_peer();
+	test_admits_supported_local_peer();
 	test_denies_wrong_session_properties();
 	test_denies_inconsistent_admission();
 	test_lookup_failures_are_closed();

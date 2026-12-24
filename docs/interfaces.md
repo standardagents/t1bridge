@@ -16,8 +16,8 @@ Socket permissions are only the first check. On every connection the service:
 1. reads kernel-supplied `SO_PEERCRED`; it never trusts a PID, UID, or session
    supplied in a message;
 2. verifies that the non-root peer UID belongs to `t1bridge` and equals the UID
-   of the active, local, non-remote graphical session on systemd's canonical
-   primary seat, `seat0`;
+   of the active, local, non-remote session on systemd's canonical primary
+   seat, `seat0`, whose type is `wayland`, `x11`, or `tty` (text console);
 3. permits one active rendering client for the built-in Touch Bar; and
 4. binds all buffers and actions to that connection's lifetime.
 
@@ -202,7 +202,7 @@ The service implements `TapKeys` and `CancelTouchId` unconditionally. It
 dynamically discovers display and keyboard-backlight classes without packaged
 device names or paths, advertises each independently, scales the bounded
 percentage against the kernel maximum, and rate-limits updates. The scaled
-value is sent through logind's exact admitted graphical-session brightness
+value is sent through logind's exact admitted session brightness
 method with a 250 ms per-call deadline; the service sandbox keeps sysfs
 read-only. For a relative minor-one action, the service reads the live value
 and moves it by one sixteenth of the device range with endpoint clamping; the

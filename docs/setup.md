@@ -65,8 +65,9 @@ systemctl --user enable --now t1-touchbar.service
 sudo t1bridge status
 ```
 
-Hardware access requires the active local graphical user as well as group
-membership; an SSH session alone is not a substitute.
+Hardware access requires the active local user, in a graphical session or on
+the text console, as well as group membership; an SSH session alone is not a
+substitute.
 
 Read the individual status rows; a successful status command does not mean
 every component is ready. The private network and xART units are device-driven.
