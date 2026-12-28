@@ -66,6 +66,11 @@ packages yet. The source is desktop-neutral; supporting another distribution
 requires packaging and validation, not installing these Arch packages there.
 See [supported versions](docs/dependencies.md#supported-and-tested-versions).
 
+For **Windows 11 on Boot Camp**, [T1WinBridge](https://github.com/MustafaSabur/T1WinBridge)
+is an independent project that reuses T1Bridge's protocol code for Touch ID
+sign-in and provides Touch Bar controls. It uses a custom credential provider
+that stores an encrypted Windows password and does not integrate with Windows Hello.
+
 ## T1 function support
 
 🟢 Available · 🟡 Partial / integration needed · 🔴 Not working or not implemented
